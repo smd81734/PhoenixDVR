@@ -69,6 +69,13 @@ if [ "$previous" != "$digest" ]; then
  for dir in usr/local/bin usr/local/sbin usr/local/lib; do
    [ -d "$SEED/$dir" ] || continue
    for source in "$SEED/$dir/"*; do
+    # Python may have cached the storage validator while the boot image was
+    # prepared. Caches are not managed scripts and must not block an update boot.
+    if [ "$source" = "$SEED/$dir/__pycache__" ] && [ -d "$source" ] && [ ! -L "$source" ]; then
+     continue
+    fi
+    # An empty packaged directory leaves the glob literal under stock Bash.
+    [ -e "$source" ] || [ -L "$source" ] || continue
     [ -f "$source" ] && [ ! -L "$source" ] || fail managed-script
     name=${source##*/}
     [ ! -L "$LIVE/$dir/$name" ] && [ ! -d "$LIVE/$dir/$name" ] && [ ! -L "$LIVE/$dir/.$name.new" ] && [ ! -d "$LIVE/$dir/.$name.new" ] || fail managed-script-link

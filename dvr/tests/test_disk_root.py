@@ -104,6 +104,38 @@ fail() { echo "BOOT_FAILED: $*"; exit 1; }
         self.assertEqual((self.live/'etc/user-app.conf').read_text(), 'user-settings')
         self.assertEqual((self.live/'usr/local/bin/my-app').read_text(), 'user-binary')
 
+    def test_update_boot_ignores_generated_python_cache_in_managed_library(self):
+        library = self.seed/'usr/local/lib'
+        (library/'__pycache__').mkdir(parents=True)
+        (library/'phoenix_storage.py').write_text('storage-v1')
+        (library/'__pycache__/phoenix_storage.cpython-314.pyc').write_bytes(b'generated-cache')
+        self.pack()
+        self.assert_boot()
+        (library/'phoenix_storage.py').write_text('storage-v2')
+        self.pack()
+        self.assert_boot()
+        self.assertEqual((self.live/'usr/local/lib/phoenix_storage.py').read_text(), 'storage-v2')
+
+    def test_update_boot_ignores_generated_cache_in_managed_command_directories(self):
+        for directory in ('bin', 'sbin'):
+            cache = self.seed/'usr/local'/directory/'__pycache__'
+            cache.mkdir()
+            (cache/'validator.cpython-314.pyc').write_bytes(b'generated-cache')
+        self.pack()
+        self.assert_boot()
+        (self.seed/'usr/local/sbin/network-start').write_text('network-v2')
+        self.pack()
+        self.assert_boot()
+        self.assertEqual((self.live/'usr/local/sbin/network-start').read_text(), 'network-v2')
+
+    def test_update_boot_allows_empty_packaged_managed_library(self):
+        (self.seed/'usr/local/lib').mkdir(parents=True)
+        self.pack()
+        self.assert_boot()
+        (self.seed/'etc/hostname').write_text('updated-hostname')
+        self.pack()
+        self.assert_boot()
+
     def test_interrupted_extraction_never_publishes_a_partial_root(self):
         result = self.run_boot(fail_extract=True)
         self.assertNotEqual(result.returncode, 0)

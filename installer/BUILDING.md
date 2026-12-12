@@ -24,6 +24,22 @@ provisioning source used when assembling those dependencies.
 
 ## Build
 
+Before every release, synchronize `runtime/` from maintained DVR source. In
+particular, `runtime/prepare.py` must exclude `__pycache__`, `*.pyc` and `*.pyo`
+from its overlay copy, and `runtime/project/source/boot/hdd/alpine-init` must tolerate real
+cache directories in retained managed bin/sbin/lib paths while rejecting links.
+The original build39 mirror/packages lack these fixes: importing old dependencies
+must not restore their provisioning/boot code over corrected source.
+
+Run the DVR preparation-cache and disk-root regressions and full Linux suite as
+specified in the companion DVR `BUILDING.md`, including a changed-archive update
+with existing caches. Repeat from the final DVR source export, verify assembled
+runtime/source equality and cache-free overlays, then regenerate all nested hashes,
+receipts and signed updates. Testing the Windows EXE alone is insufficient.
+Use a new release identifier; do not redistribute original build39 as repaired.
+Hardware acceptance includes a normal post-update boot from an existing affected
+archive, with menu, pinned SSH and updater health confirmed and user state retained.
+
 ```powershell
 python tools/build-from-baseline.py --output build/usb-payload
 powershell -NoProfile -File tools/build.ps1 -Output build -Python python
@@ -95,6 +111,13 @@ environment and rebuilding the runtime. This Windows project assembles runtime
 inputs; it does not compile the DVR's native components.
 
 ## Apply updates to an installed device
+
+Build39 adds Settings > Check for Updates on the DVR. Deploy that build once with
+its matching updater/helper; future published standalone signed update assets can
+be downloaded, verified and installed from the TV remote. The device checks only
+stable releases in smd81734/PhoenixDVR and requires an attached
+phoenix-update-YYYY-MM-DD-buildNN.tar.gz. It does not download the installer ZIP.
+The Windows Apply update flow remains available for first deployment and recovery.
 
 The **Apply update** tab uses the household LAN and the device's current IPv4
 address. It looks for prior installation/update logs to recover the original SSH

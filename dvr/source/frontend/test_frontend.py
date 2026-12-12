@@ -23,6 +23,7 @@ class FakeAPI:
         self.event={'eventId':123,'channelUuid':CHANNEL,'start':int(time.time())+60,
                     'stop':int(time.time())+3600,'title':'News'}
     def rows(self,path,**kwargs):
+        if path=='dvr/autorec/grid': return []
         if path=='channel/grid': return [{'uuid':CHANNEL,'name':'Nine','number':9}]
         if path=='epg/events/grid':
             assert kwargs['channel']==CHANNEL
@@ -41,7 +42,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(menu.items[-1], ('Settings', 'settings'))
         menu.selection = len(menu.items)-1
         menu.command('OK')
-        self.assertEqual(menu.items, [("Device info", "device-info"), ("EPG settings", "epg-settings"), ("Network configuration", "network"), ("Restart", "restart"), ("Power off", "power-off")])
+        self.assertEqual(menu.items, [("Device info", "device-info"), ("EPG settings", "epg-settings"), ("Network configuration", "network"), ("Restart", "restart"), ("Power off", "power-off"), ("Resume last channel on reboot: Off", "resume-channel"), ("Check for Updates", "updates")])
         with patch.object(controller, 'device_info', return_value=[('Phoenix version: test', None), ('IP address: 192.0.2.8', None)]):
             menu.command('OK')
         self.assertEqual(menu.page, 'device-info')
@@ -75,18 +76,18 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.menu.page,'events')
         self.menu.command('OK');self.menu.command('DOWN');self.menu.command('OK')
         self.assertEqual(self.api.calls,[('dvr/entry/create_by_event',{'event_id':123,'config_uuid':'c'*32},True)])
-        self.menu.command('OK');self.menu.command('OK');self.menu.command('DOWN');self.menu.command('OK')
-        self.assertEqual(len(self.api.calls),1)
+        self.menu.command('OK')
+        self.assertEqual([c[0] for c in self.api.calls], ['dvr/entry/create_by_event', 'dvr/autorec/create'])
     def test_existing_booking_not_duplicated(self):
         self.api.existing=[{'start':self.api.event['start'],'channel':CHANNEL}]
         self.event();self.menu.command('DOWN');self.menu.command('OK')
-        self.assertFalse(self.api.calls)
-        self.assertEqual(self.menu.message,'ALREADY SCHEDULED')
+        self.assertEqual(self.api.calls[-1][0], 'dvr/autorec/create')
+        self.assertEqual(self.menu.message,'SERIES RECORDING SCHEDULED')
     def test_live_uses_pass(self):
         self.menu.command('OK')
         self.assertEqual(self.menu.command('OK'),'/stream/channel/'+CHANNEL+'?profile=pass')
     def test_recording_uses_tvh_uuid(self):
-        self.menu.command('DOWN');self.menu.command('DOWN');self.menu.command('OK')
+        self.menu.command('DOWN');self.menu.command('DOWN');self.menu.command('OK');self.menu.command('OK')
         self.assertEqual(self.menu.command('OK'),'/dvrfile/'+RECORDING)
     def test_bad_identifiers_rejected(self):
         for x in ('../passwd','http://evil/', 'a'*31, 123):
@@ -97,6 +98,7 @@ class Tests(unittest.TestCase):
         self.menu.enter('recordings')
         self.assertEqual(len(self.menu.items),2)
         self.assertTrue(self.menu.items[0][0].startswith('RECORDING NOW'))
+        self.menu.command('OK')  # show folder
         self.assertEqual(self.menu.command('OK'),'/dvrfile/'+'d'*32)
         self.assertTrue(self.menu.playback_active)
         self.assertIn('-timeshift',controller.player_options(self.menu.playback_active))

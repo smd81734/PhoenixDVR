@@ -56,9 +56,87 @@ not supply the vendor runtime needed for a development build.
 
 ## Test and compile
 
+### Required boot-cache regression gate
+
+The original build39 packages can stop at `BOOT_FAILED: managed-script` before
+networking after Apply update. Preparation imports wrote `__pycache__` directories
+into the copied boot overlay; a changed-archive merge rejected them. Preserve both
+fixes: preparation excludes `__pycache__`/`*.pyc`/`*.pyo`, and boot init tolerates
+real cache directories in retained managed bin/sbin/lib paths. Keep symlink
+rejection and empty-directory handling. Testing only fresh boot misses this path.
+
+Run on Linux from the source root before release assembly:
+
+```sh
+python3 -B -m unittest discover -s tests -p test_preparation_cache.py
+python3 -B -m unittest discover -s tests -p test_disk_root.py
+python3 -B tests/run-python.py
+```
+
+Repeat the full suite from the final source export. Synchronize the installer
+runtime mirror, verify its preparation/init files equal maintained source, and
+check the assembled overlay/archive excludes generated caches before regenerating
+checksums and signing. `-B` is supplementary: the preparation test intentionally
+enables cache creation. Old private archives still require the merge fix.
+Use a new release identifier; original build39 artifacts remain affected.
+Hardware acceptance must include a changed-archive update from a cache-containing
+installation and a normal boot, with menu/network/backend health and preserved
+user state. A manually repaired device does not validate the unmodified package.
+
+### Frontend checks
+
+Update progress must appear immediately and refresh without another remote key.
+Release metadata requests use a ten-second network timeout; package downloads
+retain their separate timeout. Run the shipped menu polling/render regression
+with Node.js as well as the Python suite:
+
+```sh
+node source/frontend/test_menu_updates.js
+```
+
+It exercises unchanged-revision progress, completion, download and timeout states.
+
+Every device reboot and frontend service restart must show the display and set
+the power LED to On. Standby is an in-memory remote-control state only. Startup
+ignores/removes the legacy settings/standby marker; cleanup failure must not blank
+the display. Test Settings restart, update/rollback restart and power cycles from
+standby, with last-channel resume On and Off. A reboot must show either the menu
+or the resumed channel. Do not restore persistent standby in future builds.
+
+Viewing changes (12 December 2026) are Python/HTML frontend changes and need no
+native rebuild. Focused host checks, from `source/frontend`, are:
+
+```sh
+python3 -B -m unittest test_frontend test_html_frontend test_overlay_delete test_remote_keys test_resume_volume test_viewing test_update_settings
+```
+
+On the DVR, verify Record twice in the guide and live TV, both with and without
+series CRIDs; reopen the UI and ensure repeated Record does not duplicate rules.
+Check Guide > Main Menu > Live TV > same channel retains rewind history,
+Back/Stop from buffered playback retains history, and unattended menus stop the
+buffer after ten minutes while active navigation/full-screen TV keep it alive.
+Verify recording playback and standby stop the live writer/indexer, resume On/Off
+across standby, restart and power cycles, and show/season folders with missing or
+mixed metadata, playback/resume and individual red-button deletion. Normal release
+assembly must synchronize the installer runtime mirror before packaging.
+
+For on-device updates, attach the standalone signed
+`phoenix-update-YYYY-MM-DD-buildNN.tar.gz` from release assembly to a published
+stable GitHub release in smd81734/PhoenixDVR. The TV menu does not download installer
+ZIPs or accept unsigned packages. Build39 first deploys the new frontend module
+and compatible updater allowlist. Keep the installed public signing key and use
+the existing private signing key only in the release signer, outside source
+archives. A GitHub checksum is supplementary; the Phoenix signature is mandatory.
+Test Settings > Check for Updates, download/stage progress, confirmation/cancel,
+active/imminent recording refusal, internet loss, reboot status and rollback on
+hardware before claiming acceptance. Source tests use mocked downloads/workers;
+release checks verify the actual signed package and source/runtime equality.
+
 Disk-root tests exercise first boot, repeat boot, changed boot archives,
 package/configuration retention and interrupted extraction/merge. They also
-check early boot against the verified stock BusyBox applets. The initramfs
+cover import-generated Python caches in retained boot archives and empty managed
+directories. Preparation tests verify that overlay copies exclude bytecode caches.
+They check early boot against the verified stock BusyBox applets. The initramfs
 provides sha1sum, not sha256sum; package signatures remain SHA-256 based.
 Run the complete suite on Linux: existing Wi-Fi tests use PCI filenames with
 colons. Git Bash can run the disk-root transaction tests on Windows.

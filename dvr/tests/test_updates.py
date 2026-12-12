@@ -60,7 +60,7 @@ class UpdateTests(unittest.TestCase):
                      'rootfs/usr/local/sbin/../../shadow', '/data/native-frontend/frontend.py'):
             self.assertFalse(u.allowed(name), name)
         self.assertTrue(u.allowed('rootfs/usr/local/sbin/network-start'))
-        for name in ('xmltv.py', 'epg_settings.py'):
+        for name in ('xmltv.py', 'epg_settings.py', 'update_settings.py'):
             self.assertTrue(u.allowed('data/native-frontend/' + name))
 
     def test_unsigned_checksums_still_detect_corruption(self):

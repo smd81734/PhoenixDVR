@@ -25,7 +25,7 @@ $manifest=Join-Path $Output 'app.manifest'
 $manifestXml=@'
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="2026.12.11.37" processorArchitecture="amd64" name="Phoenix.Setup" type="win32"/>
+  <assemblyIdentity version="2026.12.12.42" processorArchitecture="amd64" name="Phoenix.Setup" type="win32"/>
   <description>Phoenix Setup</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security><requestedPrivileges><requestedExecutionLevel level="requireAdministrator" uiAccess="false"/></requestedPrivileges></security>

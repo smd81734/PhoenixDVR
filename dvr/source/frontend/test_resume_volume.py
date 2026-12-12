@@ -39,6 +39,7 @@ class ResumeTests(Fixture):
         (self.idx/hf.nav_name(self.ts)).write_bytes(b'x')
         self.api.rows_override = None
         self.c.menu.enter('recordings')
+        self.c.menu.command('OK')  # open show folder
         item = self.c.menu.items[0][1]
         item['filename'] = str(self.ts)
         item['stop'] = item['start'] + 3600

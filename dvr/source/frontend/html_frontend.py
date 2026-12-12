@@ -100,6 +100,8 @@ DIGIT_WAIT = 2.0          # seconds after the last number key before changing ch
 CHANNEL_WAIT = 1.5        # seconds after the last CH+/CH- before tuning (lets the viewer step through)
 NOTICE_SECONDS = 4        # overlay notices ("Recording ...", "No channel 47")
 PROGRAMME_SECONDS = 300   # now/next cache per channel (refreshed sooner when a programme ends)
+MENU_IDLE_SECONDS = 600
+# Legacy persistent marker is removed on startup; standby never survives a reboot.
 STANDBY_FILE = Path('/mnt/recording-disk/phoenix-pvr/settings/standby')
 CHANNEL_PATH = re.compile(r'^/stream/channel/([0-9a-f]{32})')
 # Texta fonts copied from the stock UI release; served read-only to the menu page.
@@ -273,6 +275,9 @@ class Controller:
         # Menu over live TV: the page draws the menu slightly transparent while the live
         # tuner keeps decoding behind it. Off whenever nothing plays (opaque menu).
         self.overlay = False
+        self.menu_activity = time.monotonic()
+        self.resume_due = bool(menu.viewing.data.get('live'))
+        self.resume_retry = 0.0
         self.guide = epg.Guide(menu.api)
         self.positions_file = None   # resume positions (None: POSITIONS)
         self.resume_ms = 0           # start point chosen on the resume page
@@ -293,15 +298,15 @@ class Controller:
         menu.power_off = self._power_off
         menu.restart = self._restart
 
-    def restore_standby(self):
-        """Come back in standby after a restart if the box was in standby (as the stock UI)."""
+    def wake_on_startup(self):
+        """Every boot/service restart is visible, including updates and rollback."""
+        self.standby = False
         try:
-            self.standby = self.standby_file.read_text().strip() == '1'
+            self.standby_file.unlink(missing_ok=True)
         except OSError:
-            self.standby = False
-        self._set_led('power', 'standby' if self.standby else 'on')
-        if self.standby:
-            print('STANDBY_RESTORED', flush=True)
+            # Ignore obsolete state even when its cleanup fails.
+            print('LEGACY_STANDBY_CLEANUP_FAILED', flush=True)
+        self._set_led('power', 'on')
 
     def _power_off(self):
         """Settings > Power off (lock held): LEDs off, then a full shutdown."""
@@ -313,6 +318,7 @@ class Controller:
     def _restart(self):
         """Settings > Restart (lock held): stop playback, then an init-managed reboot."""
         print('RESTART_REQUESTED', flush=True)
+        self.wake_on_startup()
         if self.pending is not None:
             self.next_play = None
             self.interrupt.set()
@@ -324,7 +330,7 @@ class Controller:
     # ---- Power ----
     def power(self):
         """Power key: standby stops playback, blanks the screen and sets the power LED to its
-        standby colour; recordings carry on. Power again wakes to the menu."""
+        standby colour; recordings carry on. Wake can resume the previous live channel."""
         with self.lock:
             self.standby = not self.standby
             self.next_play, self.after_play = None, None
@@ -335,17 +341,50 @@ class Controller:
                 self.interrupt.set()
             if not self.standby:
                 self.menu.message = ''
-            try:
-                if self.standby:
-                    self.standby_file.write_text('1\n')
-                else:
-                    self.standby_file.unlink(missing_ok=True)
-            except OSError as exc:
-                print('STANDBY_SAVE_FAILED', type(exc).__name__, flush=True)
+                self.resume_due = bool(self.menu.viewing.data.get('live'))
             self._set_led('power', 'standby' if self.standby else 'on')
             print('STANDBY ' + ('ENTER' if self.standby else 'EXIT'), flush=True)
             self.revision += 1
             return self._view()
+
+    def _remember_viewing(self, **values):
+        try:
+            self.menu.viewing.save(**values)
+        except OSError as exc:
+            print('VIEWING_SAVE_FAILED', type(exc).__name__, flush=True)
+
+    def maintenance(self):
+        """Runner tick: expire unattended menus and resume after backend startup/wake."""
+        self.menu.update_settings.tick()
+        with self.lock:
+            if (self.overlay and (self.playing or {}).get('live') and
+                    time.monotonic() - self.menu_activity >= MENU_IDLE_SECONDS):
+                self._remember_viewing(live=False)
+                self.interrupt.set()
+            if (not self.resume_due or self.standby or self.pending is not None or
+                    time.monotonic() < self.resume_retry):
+                return
+            if not self.menu.viewing.data.get('resume'):
+                self.resume_due = False
+                return
+            if self.setup is not None and self.setup.view() is not None:
+                return
+            self.resume_retry = time.monotonic() + 5
+            try:
+                uuid = native.identifier(self.menu.viewing.data.get('channel'))
+                channels = self.menu.api.rows('channel/grid')
+                channel = next((c for c in channels if c.get('uuid') == uuid and c.get('enabled', True)), None)
+                if channel is None:
+                    # Empty lists are normal while TVH is starting.
+                    if channels:
+                        self.resume_due = False
+                    return
+                self.resume_due = False
+                self._begin('/stream/channel/' + uuid + '?profile=pass', channel, False)
+                self._player_env()
+                self.revision += 1
+            except Exception as exc:
+                print('CHANNEL_RESUME_WAIT', type(exc).__name__, flush=True)
 
     # ---- Remote keys while watching ----
     def live_key(self, key):
@@ -354,6 +393,7 @@ class Controller:
         if key not in LIVE_KEYS:
             raise ValueError('Unknown key')
         with self.lock:
+            self.menu_activity = time.monotonic()
             if self.standby or self.pending is None:
                 return self._view()
             playing = self.playing or {}
@@ -408,8 +448,9 @@ class Controller:
                 self.revision += 1
 
     def guide_key(self):
-        """Guide button: open the programme guide, ending any playback first."""
+        """Open the guide over live TV; leave recording playback first."""
         with self.lock:
+            self.menu_activity = time.monotonic()
             if self.standby or self.setup is not None and self.setup.view() is not None:
                 return self._view()
             self._clear_digits(); self._clear_pick()
@@ -425,15 +466,20 @@ class Controller:
             return self._view()
 
     def menu_key(self):
-        """Menu button. Watching live TV: show the menu over the picture (Menu again hides
-        it). Watching a recording: end it and show the menu. Otherwise: go to Home."""
+        """Show menus over live TV, go Home from a submenu, then hide Home on Menu.
+        Recording playback ends before returning to menus."""
         with self.lock:
+            self.menu_activity = time.monotonic()
             if self.standby or self.setup is not None and self.setup.view() is not None:
                 return self._view()
             self._clear_digits(); self._clear_pick()
             m = self.menu
             if self.pending is not None and self.overlay:
-                self.overlay = False
+                if m.page == 'home':
+                    self.overlay = False
+                else:
+                    m.stack, m.page, m.pending, m.message, m.selection = [], 'home', None, '', 0
+                    m.refresh()
             elif self.pending is not None and self._can_overlay():
                 self._show_overlay()
                 m.message = ''
@@ -449,14 +495,14 @@ class Controller:
             return self._view()
 
     def _can_overlay(self):
-        """Live TV from the live tuner: the page owns the remote, so the menu can be drawn
-        over the picture. (On the pause buffer the player reads the remote; Menu/Guide
-        then go back to live first.)"""
+        """Keep the live tuner/relay and its buffer while browsing menus.
+        On the pause buffer, Menu/Guide return to the live picture first."""
         return (self.pending is not None and bool((self.playing or {}).get('live'))
-                and self.live_source == 'tuner')
+                and self.live_source in ('tuner', 'relay'))
 
     def _show_overlay(self):
         self.overlay = True
+        self.menu_activity = time.monotonic()
         if self.live_mode == 'buffer':
             self.live_return.set()
         print('MENU_OVERLAY ON', flush=True)
@@ -622,7 +668,7 @@ class Controller:
             message = self.menu.book(dict(event, channelUuid=uuid))
             self.programmes.pop(uuid, None)   # pick up the new recording state
             self._notify(('Recording ' + text(event.get('title'), 60)) if message == 'RECORDING SCHEDULED'
-                         else 'Already recording')
+                         else message.capitalize())
         except Exception as exc:
             print('LIVE_RECORD_ERROR', type(exc).__name__, str(exc)[:120], flush=True)
             self._notify('Could not schedule the recording')
@@ -717,7 +763,7 @@ class Controller:
                         'selected':0, 'status':setup.get('message', ''), 'playback':False,
                         'clock':clock(), 'setup':setup}
         m = self.menu
-        if m.page in ('device-info', 'epg-settings', 'wifi', 'network'):
+        if m.page in ('device-info', 'epg-settings', 'wifi', 'network') or m.page.startswith('updates'):
             m.refresh()
         start = m.selection // ROWS * ROWS
         if self.pending and not self.overlay:
@@ -736,6 +782,8 @@ class Controller:
                 'rows': [text(x[0]) for x in m.items[start:start + ROWS]],
                 'selected': m.selection - start, 'status': text(status),
                 'playback': self.pending is not None, 'clock': clock()}
+        if m.page == 'updates':
+            view['update_busy'] = m.update_settings.is_active()
         if self.pending is not None and self.overlay:
             view['overlay'] = True
         if m.page == 'live':
@@ -774,6 +822,7 @@ class Controller:
             # TV (overlay) the menu works as usual.
             if (self.pending and not self.overlay) or self.standby or revision != self.revision:
                 return self._view()
+            self.menu_activity = time.monotonic()
             if self.overlay and cmd == 'BACK' and self.menu.page == 'home' and not self.menu.stack:
                 self.overlay = False   # Back from Home: just the picture again
                 self.revision += 1
@@ -826,6 +875,9 @@ class Controller:
         local = None if not stream.startswith('/dvrfile/') else (
             growing_recording(item) if active else local_recording(item))
         self.pending = (stream, active, local)
+        self.resume_due = False
+        match = CHANNEL_PATH.match(stream)
+        self._remember_viewing(**({'channel': match.group(1), 'live': True} if match else {'live': False}))
         title = item.get('disp_title') or item.get('title') or item.get('name') or ''
         try:
             duration = max(0, int(item['stop']) - int(item['start']))
@@ -855,6 +907,7 @@ class Controller:
             if ((self.pending and not self.overlay) or self.standby or revision != self.revision
                     or self.menu.page != 'guide'):
                 return {'ok': False, 'message': ''}
+            self.menu_activity = time.monotonic()
             if event is None:
                 return {'ok': False, 'message': 'Programme not found'}
             try:
@@ -866,9 +919,7 @@ class Controller:
                 return {'ok': False, 'message': 'Could not schedule the recording'}
             with self.guide.lock:
                 self.guide.windows.clear()     # the next window shows the recording badge
-            ok = message == 'RECORDING SCHEDULED'
-            return {'ok': True, 'scheduled': ok,
-                    'message': 'Recording scheduled' if ok else 'Already scheduled'}
+            return {'ok': True, 'scheduled': True, 'message': message.capitalize()}
 
     # ---- Resume ----
     def _resume(self, cmd):
@@ -962,14 +1013,17 @@ class Controller:
             return True
 
     def live_exit(self):
-        """Back/Stop while the live tuner decodes (no player process has the remote)."""
+        """Back/Stop returns to Home over the ongoing live session."""
         with self.lock:
-            if self.pending is None or self.live_source != 'tuner' or self.live_mode != 'relay':
+            if self.pending is None or self.live_source not in ('tuner', 'relay') or self.live_mode != 'relay':
                 return False
-            self.live_stop.set()
+            self._show_overlay()
+            self.menu.stack, self.menu.page, self.menu.pending, self.menu.selection = [], 'home', None, 0
+            self.menu.refresh()
+            self.revision += 1
             return True
 
-    def finish_playback(self):
+    def finish_playback(self, preserve_viewing=False):
         with self.lock:
             try:
                 self._save_position()
@@ -989,6 +1043,8 @@ class Controller:
                 self._player_env()
                 return
             self.next_play = None
+            if not self.standby and not self.resume_due and not preserve_viewing:
+                self._remember_viewing(live=False)
             self.menu.message = '' if self.standby else 'Playback finished'
             if self.after_play == 'guide' and not self.standby:
                 try:
@@ -1001,6 +1057,7 @@ class Controller:
     def log_key(self, code, key):
         # Records the JavaScript key values the STB remote produces (first-run discovery).
         with self.lock:
+            self.menu_activity = time.monotonic()
             if self.key_logs >= 200:
                 return
             self.key_logs += 1
@@ -1248,7 +1305,7 @@ class Runner:
             if self.timeshift is not None and stream.startswith("/stream/"):
                 self.timeshift.stop()
             print('PLAYBACK_EXIT STATUS=' + str(player.returncode if player else 'none'), flush=True)
-            self.c.finish_playback()
+            self.c.finish_playback(preserve_viewing=self.stop.is_set())
 
     def _launch(self, *args):
         self._current = self.launch_player(*args)
@@ -1257,6 +1314,7 @@ class Runner:
     def _relay(self, stream, token):
         self.tokens[token] = stream
         self.c.live_mode = 'relay'
+        self.c.live_source = 'relay'
         return self._launch('http://127.0.0.1:9992' + token, False)
 
     def _live_tuner(self, stream):
@@ -1285,6 +1343,7 @@ class Runner:
         print('LIVE_TUNER SOURCE=' + source.rsplit('/live/', 1)[-1], flush=True)
         player, near, was_paused, resumed = None, 0, False, False
         while not self.stop.wait(0.2):
+            c.maintenance()
             if ts.writer is None or not ts.writer.is_alive():
                 print('LIVE_TUNER_STREAM_ENDED', flush=True)
                 break
@@ -1292,7 +1351,8 @@ class Runner:
                 break   # channel change or standby
             if c.live_mode == 'relay':
                 if c.live_stop.is_set():
-                    break
+                    c.live_stop.clear()
+                    c.live_exit()
                 if not c.live_switch.is_set():
                     continue
                 start = ts.position_ms(c.live_switch_at) - LIVE_SWITCH_BACK_MS
@@ -1322,7 +1382,14 @@ class Runner:
                 print('LIVE_SWITCH TO=BUFFER START_MS=' + str(start), flush=True)
             else:
                 if player.poll() is not None:
-                    break   # Back/Stop in the player ends live TV
+                    if player.returncode != 0:
+                        break
+                    # Return to menus without releasing the tuner or growing buffer.
+                    player = None
+                    manager_decode(True)
+                    c.live_mode = 'relay'
+                    c.live_exit()
+                    continue
                 st = read_player_status(self.status_file) if self.status_file is not None else None
                 lag = ts.position_ms() - st.get('pos', 0) if st else None
                 go_live = False
@@ -1367,7 +1434,17 @@ class Runner:
         player = self._relay(stream, token)
         print('LIVE_DIRECT AUDIO=' + (' '.join(PLAYER_AUDIO) or 'probe'), flush=True)
         near, was_paused = 0, False
-        while player.poll() is None and not self.stop.wait(0.2) and not c.interrupt.is_set():
+        while not self.stop.wait(0.2) and not c.interrupt.is_set():
+            c.maintenance()
+            if c.interrupt.is_set():
+                break
+            if player.poll() is not None:
+                if player.returncode != 0:
+                    break
+                PLAYER_AUDIO[:] = relay_audio
+                player = self._relay(stream, token)
+                c.live_exit()
+                continue
             if c.live_mode == 'relay' and c.live_switch.is_set():
                 start = ts.position_ms(c.live_switch_at) - LIVE_SWITCH_BACK_MS
                 if not ts.index_ready() or start <= 0:
@@ -1402,7 +1479,8 @@ class Runner:
                 # Only after the viewer has really paused: a buffer that failed to pause must not
                 # bounce straight back to live (14 Nov 2026).
                 near = near + 1 if was_paused and playing and ts.position_ms() - st.get('pos', 0) < LIVE_RETURN_MS else 0
-                if near >= 5:   # about a second at the live edge: back to the live feed
+                if near >= 5 or c.live_return.is_set():
+                    c.live_return.clear()
                     self.stop_player(player)
                     PLAYER_AUDIO[:] = relay_audio
                     player = self._relay(stream, token)
@@ -1417,6 +1495,7 @@ class Runner:
             print('BROWSER_STARTED', flush=True)
             while not self.stop.is_set():
                 self.c.wake.wait(0.2)
+                self.c.maintenance()
                 pending = self.c.take_playback()
                 if pending:
                     self.play(*pending)
@@ -2166,7 +2245,7 @@ def serve(config, probe):
     api = native.API(config)
     controller = Controller(native.Menu(api, config.get('dvr_config_uuid', '')))
     controller.setup = InitialSetup()
-    controller.restore_standby()
+    controller.wake_on_startup()
     page = Path(__file__).with_name('menu.html').read_text(encoding='utf-8-sig')
     launch_browser = browser_launcher(probe)
     stop = threading.Event()

@@ -1,5 +1,109 @@
 # Runtime design
 
+## Display state on startup (build42)
+
+Every frontend startup starts awake, including normal reboot, update, rollback
+and cold boot. Standby is held only in memory; the obsolete settings/standby file
+is ignored and removed on startup, with cleanup failure leaving the display on.
+Settings restart also clears standby before requesting reboot. Last-channel resume
+remains a separate preference: show the menu when Off, or resume live TV when On.
+
+## On-device GitHub updates (build39)
+
+Settings > Check for Updates reads the latest 30 public releases from the fixed
+`smd81734/PhoenixDVR` repository. Only published, non-draft, non-prerelease assets
+named `phoenix-update-YYYY-MM-DD-buildNN.tar.gz` qualify. Versions compare numeric
+date/build components against the installed version; equal and older packages
+are never offered. Each release must attach its standalone signed update package.
+Installer/source ZIPs are ignored. A missing package is reported as no newer
+standalone update, rather than downloaded as an installer ZIP. Nothing is pushed
+or published by checking or building Phoenix.
+
+Checking, downloading, verification and staging run outside the menu lock. HTTPS
+release discovery uses a ten-second network timeout, separate from download
+timeouts. The update page polls and renders once a second even when the controller
+revision is unchanged. Background jobs expose an immediate busy indicator; checks
+show elapsed time and a slower-response message after eight seconds. Back stays
+available and duplicate checks are ignored. Completion and retryable errors clear
+the indicator without another key press.
+
+HTTPS
+uses normal certificate verification and permits redirects only to GitHub's API,
+website and release CDN hosts. No GitHub credentials or inherited HTTP proxy
+credentials are used. Metadata is capped at 2 MiB, downloads at 64 MiB and expanded
+gzip contents at 128 MiB. Downloads stream to the verified system disk, with size,
+optional GitHub SHA-256 digest and free-space checks. Filename/metadata are only
+discovery hints: the installed Phoenix publisher key must verify the package's
+signed manifest, file checksums, paths, platform and version. The signed version
+must match the offered version and still be newer before staging. There is no
+unsigned/custom-key override or key downloaded from GitHub in this flow.
+
+The installed `data/phoenix/update.py` and its trusted public key are copied to a
+private `/run` directory. The UI invokes the same isolated transaction worker used
+by the Windows app: init, uploaded, stage, status and launch. It retains storage
+identity checks, atomic exchange, free-space checks, credential preservation,
+settings backup and the previous core. No firmware or persistent settings-schema
+migration is added. The signed update allowlist and clean-boot frontend list must
+both include update_settings.py.
+
+After staging, Install update and restart opens a separate confirmation with Back
+selected by default. The worker checks active/imminent recordings immediately
+before queueing and again before service shutdown. Blocked/failed updates show a
+message and retain their transaction evidence. A detached RAM worker applies the
+update and requests the existing init-managed restart. The normal boot USB remains
+required. Settings/online-update.json stores only the session and target version;
+the next frontend polls health after reboot, using the existing UI/Tvheadend/
+display/tuner checks before declaring success. Interrupted preparation is reported
+for a fresh download. Restore previous version has its own confirmation and uses
+the existing guarded rollback worker; it preserves current settings and recordings.
+
+This feature needs one initial deployment with a compatible updater (build39's
+Windows installer/helper or an equivalent supported installation). Afterwards,
+published signed releases can be installed entirely from the TV remote. Hardware
+tests must cover HTTPS/clock/network failures, stage/restart, post-boot confirmation,
+recording races and rollback. Host tests do not establish on-device acceptance.
+
+## Viewing and recording navigation (12 December 2026 development)
+
+Record once books the highlighted/current EPG episode. Record again on that
+scheduled episode creates a Tvheadend AutoRec rule. Broadcast series CRIDs use
+`dvr/autorec/create_by_series`; feeds without a series link use an escaped,
+anchored title rule limited to that channel via `dvr/autorec/create`. Existing
+enabled matching rules are reused. The episode booking is retained. The guide
+and live notices distinguish episode and series bookings.
+
+Menu, Guide and Back/Stop retain the current live tuner/relay and growing pause
+buffer. From an open guide/submenu, Menu opens Home over the ongoing picture;
+Menu at Home hides it. Leaving a pause-buffer player returns to live with Home
+visible. Switching channel starts a new buffer; selecting a saved/in-progress
+recording ends the live session. Standby ends it too. Ten minutes without remote
+input while menus are visible ends live buffering; unattended full-screen TV is
+unaffected. The timeout clears live resume eligibility.
+
+Settings > Resume last channel on reboot defaults to Off. Persistent
+`settings/viewing.json` records the preference, last channel UUID and whether
+live TV was active. With the setting enabled, wake and normal/cold startup tune
+that channel when the backend is available and initial setup is complete.
+Standby and service shutdown preserve eligibility; watching a recording clears
+it. Invalid/removed channels leave the menu available. This responds to the
+Phoenix remote's screen standby control; it does not detect an independently
+powered-off television or add HDMI-CEC sensing.
+
+Recordings opens show folders (case-insensitive titles), then season folders
+where numeric or TVH episode display metadata supplies a season. Unseasoned
+episodes stay directly under the show. Episodes sort numerically, with broadcast
+date/subtitle to distinguish copies; entries without episode metadata show date
+and subtitle. Active recordings and their show folders appear first. Folders
+cannot be deleted; playback, resume and red-button delete act on individual DVR
+UUIDs. Back refreshes folder contents so deleted entries disappear from parents.
+These are UI groups; recording files are not moved or renamed.
+
+Host regressions cover this lifecycle. Native playback/remote routing, actual
+series rules on the target backend, standby and power-cycle behavior still need
+device acceptance. Source changes are not a deployed update.
+
+## Runtime storage and services
+
 New installations can place the entire system and persistent store on internal
 SATA or external USB storage. The installer records the XFS UUID, transport,
 model, serial, sizes and a random installation token. Early boot searches XFS
@@ -85,6 +189,12 @@ complete seed on HDD, then refreshes packaged local boot scripts and preserved
 account/SSH identity, hostname and per-device firmware policy. Installed package
 files, APK database and other configuration/data remain. Packaged local script
 names are reserved; distribution/kernel upgrades need separate compatibility work.
+
+Preparation excludes Python bytecode and cache directories from the boot overlay.
+Existing private archives can contain caches created by preparation-time imports;
+the changed-archive merge skips real `__pycache__` directories in managed bin,
+sbin and lib directories. Symlinks remain rejected. This permits updates from
+older archives without treating an import cache as a managed executable.
 
 Root publication uses a synced directory rename. A complete staging seed can
 resume an interrupted merge; incomplete extraction stops for recovery without

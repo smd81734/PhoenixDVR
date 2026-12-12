@@ -65,6 +65,7 @@ class OverlayTests(Base):
         self.assertEqual(view['page'], 'live')
         self.assertFalse(self.c.interrupt.is_set())   # live TV keeps playing
         self.assertNotEqual(view['status'], 'Starting playback...')
+        self.c.menu_key()  # Main Menu from channel list
         view = self.c.menu_key()
         self.assertNotIn('overlay', view)
         self.assertTrue(view['playback'])
@@ -100,7 +101,7 @@ class OverlayTests(Base):
     def test_playing_a_recording_from_the_menu_ends_live_tv(self):
         self.watch_live()
         self.c.menu_key()
-        self.cmd('BACK', 'DOWN', 'DOWN', 'OK')         # Home -> Recordings
+        self.cmd('BACK', 'DOWN', 'DOWN', 'OK', 'OK')         # Home -> Recordings
         self.assertEqual(self.c.menu.page, 'recordings')
         self.cmd('OK')
         self.assertTrue(self.c.interrupt.is_set())
@@ -128,7 +129,7 @@ class OverlayTests(Base):
         self.assertFalse(self.c.live_pause())
 
     def test_recording_playback_menu_key_ends_playback(self):
-        self.cmd('DOWN', 'DOWN', 'OK', 'OK')           # Home -> Recordings -> play
+        self.cmd('DOWN', 'DOWN', 'OK', 'OK', 'OK')           # Home -> Recordings -> play
         self.assertIsNotNone(self.c.pending)
         view = self.c.menu_key()
         self.assertNotIn('overlay', view)
@@ -161,7 +162,7 @@ class OverlayTests(Base):
 
 class DeleteTests(Base):
     def open_recordings(self):
-        return self.cmd('DOWN', 'DOWN', 'OK')
+        return self.cmd('DOWN', 'DOWN', 'OK', 'OK')
 
     def test_red_button_asks_then_cancel_keeps_recording(self):
         self.open_recordings()

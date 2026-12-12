@@ -71,6 +71,12 @@ body { position: relative; font-family: "Texta Medium", "DejaVu Sans", Arial, sa
 #metaStatus { position: absolute; left: 24px; right: 24px; bottom: 24px; font-family: "Texta Light", sans-serif;
               font-size: 22px; line-height: 28px; color: #c7b6a8; }
 #metaStatus.alert { color: #e78c21; }
+#metaStatus.working:before { content: ''; display: inline-block; width: 20px; height: 20px;
+    margin-right: 10px; border: 3px solid #594234; border-top-color: #f0a020;
+    border-radius: 50%; vertical-align: middle;
+    -webkit-animation: update-spin 1s linear infinite; animation: update-spin 1s linear infinite; }
+@-webkit-keyframes update-spin { to { -webkit-transform: rotate(360deg); } }
+@keyframes update-spin { to { transform: rotate(360deg); } }
 
 #pager { position: absolute; left: 64px; top: 600px; width: 832px; height: 4px; background: #3b2c25; }
 #pagerThumb { position: absolute; top: 0; height: 4px; background: #97877b; }
@@ -434,7 +440,7 @@ body.setup #list, body.setup #meta, body.setup #pager, body.setup #hints { displ
         }
         renderHints(view);
         setText('title', TITLES[view.title] || view.title);
-        setText('subtitle', SUBTITLES[view.page] !== undefined ? SUBTITLES[view.page] : '');
+        setText('subtitle', view.update_busy ? 'Please wait...' : (SUBTITLES[view.page] !== undefined ? SUBTITLES[view.page] : ''));
         setText('clock', view.clock);
 
         var list = $('list');
@@ -486,7 +492,7 @@ body.setup #list, body.setup #meta, body.setup #pager, body.setup #hints { displ
         setIcon('metaIcon', focused && focused.icon || '');
         setText('metaStatus', view.status);
         var alert = /error|scheduled|not responding/i.test(view.status) && !/ of /.test(view.status);
-        $('metaStatus').className = alert ? 'alert' : '';
+        $('metaStatus').className = view.update_busy ? 'working' : (alert ? 'alert' : '');
 
         // Page position bar under the list.
         var m = /^(\d+) of (\d+)$/.exec(view.status);
@@ -669,6 +675,7 @@ body.setup #list, body.setup #meta, body.setup #pager, body.setup #hints { displ
         request('GET', '/api/view', null, function (data) {
             if (busy) { return; }
             if (!view || !data || data.revision !== view.revision || data.setup || view.setup || data.page === 'epg-settings' ||
+                data.page === 'updates' ||
                 !data.booting !== !view.booting) { render(data); }
             else if (data.playback && !data.overlay) { view = data; renderOsd(data); }
             else if (data.playback) { view = data; setText('clock', data.clock); }
@@ -728,7 +735,7 @@ body.setup #list, body.setup #meta, body.setup #pager, body.setup #hints { displ
             return;
         }
         if (overlay && STOP_KEYS[code] && !event.repeat) {
-            event.preventDefault();          // Stop over the menu: end live TV, opaque menu
+            event.preventDefault();          // Keep the live buffer and return to Main Menu.
             request('POST', '/api/live-stop', { revision: view.revision }, null);
             return;
         }
@@ -765,7 +772,7 @@ body.setup #list, body.setup #meta, body.setup #pager, body.setup #hints { displ
             LIVE_PAUSE_KEYS[code] && !event.repeat) {
             request('POST', '/api/live-pause', { revision: view.revision }, null);
         }
-        // Live tuner: no player process has the remote, so Back/Stop (and Back aliases) end live TV here.
+        // Live tuner: Back/Stop opens Home while retaining the live buffer.
         if (view && view.playback && !overlay && view.playing && view.playing.source === 'tuner' &&
             view.playing.mode === 'relay' && (command === 'BACK' || code === 413) && !event.repeat) {
             request('POST', '/api/live-stop', { revision: view.revision }, null);
@@ -806,9 +813,9 @@ body.setup #list, body.setup #meta, body.setup #pager, body.setup #hints { displ
         });
     }
 
-    // Poll quickly during playback (position bar), slowly in the menu.
-    window.setInterval(function () { if (view && view.playback) { refresh(); } }, 1000);
-    window.setInterval(function () { if (!view || !view.playback) { refresh(); } }, 3000);
+    // Keep background update progress/results visible without another key press.
+    window.setInterval(function () { if (view && (view.playback || view.page === 'updates')) { refresh(); } }, 1000);
+    window.setInterval(function () { if (!view || (!view.playback && view.page !== 'updates')) { refresh(); } }, 3000);
     refresh();
 }());
 </script>

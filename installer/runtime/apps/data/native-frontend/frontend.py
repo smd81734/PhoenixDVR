@@ -20,6 +20,7 @@ import urllib.request
 from epg_settings import EPGSettings
 from wifi_settings import WifiSettings
 from network_settings import NetworkSettings
+from update_settings import UpdateSettings
 
 ROOT = Path('/data/nexus-loader-test-v1')
 BASE = Path('/data/native-frontend')
@@ -92,6 +93,77 @@ def local_zone():
 def when(timestamp):
     return dt.datetime.fromtimestamp(int(timestamp), local_zone()).strftime('%a %d %H:%M')
 
+
+class ViewingSettings:
+    """Small persistent viewing preference/session, outside the replaceable core."""
+    def __init__(self, path=None):
+        self.path = path or Path('/mnt/recording-disk/phoenix-pvr/settings/viewing.json')
+        try:
+            data = json.loads(self.path.read_text())
+            self.data = data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            self.data = {}
+
+    def save(self, **values):
+        data = dict(self.data, **values)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.path.with_suffix('.tmp')
+        temporary.write_text(json.dumps(data) + '\n', encoding='utf-8')
+        temporary.replace(self.path)
+        self.data = data
+
+
+def episode_numbers(row):
+    def number(key):
+        try:
+            return max(0, int(row.get(key) or 0))
+        except (ValueError, TypeError):
+            return 0
+    season, episode = number('seasonNumber'), number('episodeNumber')
+    display = label(row.get('episode_disp') or row.get('episode'))
+    # DVR entries expose display text as well as (on some builds) numeric fields.
+    compact = re.search(r'\bs(\d+)e(\d+)\b', display, re.I)
+    if compact:
+        return season or int(compact[1]), episode or int(compact[2])
+    s = re.search(r'\b(?:s|season\s*)(\d+)\b', display, re.I)
+    e = re.search(r'\b(?:e|ep(?:isode)?\s*)(\d+)\b', display, re.I)
+    return season or (int(s[1]) if s else 0), episode or (int(e[1]) if e else 0)
+
+
+def recording_items(rows, folder=None):
+    """Show folders, optional season folders, then playable original DVR entries."""
+    folder = folder or {}
+    show = folder.get('show')
+    if show is None:
+        groups = {}
+        for row in rows:
+            title = label(row.get('disp_title') or row.get('title')).strip() or 'Unknown show'
+            groups.setdefault(title.casefold(), (title, []))[1].append(row)
+        ordered = sorted(groups.values(), key=lambda g: (
+            not any(r.get('sched_status') == 'recording' for r in g[1]), g[0].casefold()))
+        return [(('RECORDING NOW - ' if any(r.get('sched_status') == 'recording' for r in group) else '') +
+                 title + f' ({len(group)})', {'_folder': True, 'show': title}) for title, group in ordered]
+    rows = [r for r in rows if (label(r.get('disp_title') or r.get('title')).strip() or 'Unknown show').casefold() == show.casefold()]
+    seasons = sorted({episode_numbers(r)[0] for r in rows if episode_numbers(r)[0]})
+    items = []
+    if 'season' not in folder and seasons:
+        items = [(f'Season {n}', {'_folder': True, 'show': show, 'season': n}) for n in seasons]
+        rows = [r for r in rows if not episode_numbers(r)[0]]
+    elif 'season' in folder:
+        rows = [r for r in rows if episode_numbers(r)[0] == folder['season']]
+    rows = sorted(rows, key=lambda r: (r.get('sched_status') != 'recording',
+                  episode_numbers(r)[1] or float('inf'), int(r.get('start', 0))))
+    for row in rows:
+        episode = episode_numbers(row)[1]
+        subtitle = label(row.get('disp_subtitle') or row.get('subtitle'))
+        name = (f'Episode {episode}' if episode else when(row['start']))
+        if subtitle:
+            name += ' - ' + subtitle
+        if episode:
+            name += ' - ' + when(row['start'])
+        items.append((('RECORDING NOW - ' if row.get('sched_status') == 'recording' else '') + name, row))
+    return items
+
 class API:
     def __init__(self, config):
         self.base = config['url'].rstrip('/')
@@ -145,10 +217,13 @@ class Menu:
         self.message = ''
         self.pending = None
         self.booked = set()
+        self.series_booked = set()
+        self.viewing = ViewingSettings()
         self.playback_active = False
         self.epg_settings = EPGSettings()
         self.wifi_settings = WifiSettings()
         self.network_settings = NetworkSettings()
+        self.update_settings = UpdateSettings()
         self.power_off = system_power_off   # replaced by the HTML controller (LED) and tests
         self.restart = system_restart
         self.refresh()
@@ -163,7 +238,9 @@ class Menu:
             self.title = 'SETTINGS'
             self.items = [('Device info', 'device-info'), ('EPG settings', 'epg-settings'),
                           ('Network configuration', 'network'),
-                          ('Restart', 'restart'), ('Power off', 'power-off')]
+                          ('Restart', 'restart'), ('Power off', 'power-off'),
+                          ('Resume last channel on reboot: ' + ('On' if self.viewing.data.get('resume') else 'Off'), 'resume-channel'),
+                          ('Check for Updates', 'updates')]
         elif self.page == 'power-off':
             self.title = 'POWER OFF'
             self.items = [('Back', 'back'), ('Power off now', 'confirm')]
@@ -176,6 +253,8 @@ class Menu:
                             'scheduled recordings carry on after the restart.')
         elif self.page == 'wifi':
             self.wifi_settings.refresh(self)
+        elif self.page.startswith('updates'):
+            self.update_settings.refresh(self)
         elif self.page in ('network', 'net-iface', 'net-edit'):
             self.network_settings.refresh(self)
         elif self.page.startswith('epg-'):
@@ -209,6 +288,12 @@ class Menu:
                     r for r in rows if r['uuid'] not in active_ids]
             self.items = [(('RECORDING NOW - ' if r.get('sched_status') == 'recording' else '') +
                            f"{when(r['start'])} {label(r.get('disp_title') or r.get('title'))}", r) for r in rows]
+            if finished:
+                folder = self.pending if isinstance(self.pending, dict) and self.pending.get('_folder') else {}
+                self.items = recording_items(rows, folder)
+                self.title = folder.get('show', 'RECORDINGS')
+                if 'season' in folder:
+                    self.title += ' - Season ' + str(folder['season'])
         self.selection = min(self.selection, max(0, len(self.items)-1))
 
     def enter(self, page):
@@ -219,6 +304,8 @@ class Menu:
     def back(self):
         if self.stack:
             self.page, self.selection, self.items, self.title, self.pending = self.stack.pop()
+            if self.page == 'recordings':
+                self.refresh()
         self.message = ''
 
     def command(self, cmd):
@@ -245,9 +332,20 @@ class Menu:
             return
         if self.page in ('network', 'net-iface') and self.network_settings.command(self, cmd):
             return
+        if self.page.startswith('updates') and self.update_settings.command(self, cmd):
+            return
         item = self.items[self.selection][1]
         if self.page in ('home', 'settings'):
-            self.enter(item)
+            if item == 'resume-channel':
+                self.viewing.save(resume=not self.viewing.data.get('resume', False))
+                self.refresh()
+            else:
+                if item == 'recordings':
+                    self.pending = None
+                self.enter(item)
+                if item == 'updates' and not self.update_settings.tracking and self.update_settings.phase != 'ready':
+                    self.update_settings.start(self.update_settings.check)
+                    self.refresh()
         elif self.page == 'guide':
             self.stack.append((self.page,self.selection,self.items,self.title,self.pending))
             self.pending = item
@@ -257,6 +355,11 @@ class Menu:
             self.playback_active = False
             return '/stream/channel/' + identifier(item['uuid']) + '?profile=pass'
         elif self.page == 'recordings':
+            if item.get('_folder'):
+                self.stack.append((self.page, self.selection, self.items, self.title, self.pending))
+                self.pending, self.selection = item, 0
+                self.refresh()
+                return
             # Recheck at selection time: the menu may have been open when the
             # recording finished. Future scheduled entries are never playable.
             active_ids = {r['uuid'] for r in self.api.rows('dvr/entry/grid_upcoming')
@@ -274,7 +377,7 @@ class Menu:
             if item == 'back': self.back(); return
             self.message = self.book(self.pending)
             if self.message == 'RECORDING SCHEDULED':
-                self.items = [('Back', 'back')]
+                self.items = [('Record series', 'record'), ('Back', 'back')]
                 self.selection = 0
         elif self.page == 'scheduled':
             self.message = label(item.get('status') or item.get('sched_status') or 'Scheduled')
@@ -294,17 +397,44 @@ class Menu:
         and Record while watching live TV). Returns the message to show."""
         eid = int(event['eventId'])
         if eid <= 0 or int(event['stop']) <= time.time(): raise ValueError('Programme has ended')
-        if event.get('dvrUuid') or eid in self.booked:
-            return 'ALREADY SCHEDULED'
         # Recheck server to avoid duplicate bookings after reopening the UI.
         existing = self.api.rows('dvr/entry/grid_upcoming')
-        if any(int(r.get('start',0)) == int(event['start']) and r.get('channel') == event.get('channelUuid') for r in existing):
-            return 'ALREADY SCHEDULED'
+        if (event.get('dvrUuid') or eid in self.booked or any(
+                int(r.get('start', 0)) == int(event['start']) and r.get('channel') == event.get('channelUuid') for r in existing)):
+            return self.book_series(event)
         result = self.api.call('dvr/entry/create_by_event',
             {'event_id':eid, 'config_uuid':self.config_uuid}, post=True)
         if result.get('error'): raise ValueError('Tvheadend rejected recording')
         self.booked.add(eid)
         return 'RECORDING SCHEDULED'
+
+    def book_series(self, event):
+        channel = identifier(event['channelUuid'])
+        title = label(event.get('title')).strip()
+        if not title:
+            raise ValueError('No show title available for series recording')
+        key = (channel, event.get('serieslinkUri') or title.casefold())
+        if key in self.series_booked:
+            return 'SERIES ALREADY SCHEDULED'
+        rules = self.api.rows('dvr/autorec/grid')
+        pattern = '^' + re.escape(title) + '$'
+        for rule in rules:
+            matches = (rule['serieslink'] == event.get('serieslinkUri') if rule.get('serieslink') else
+                       rule.get('title') in (pattern, re.escape(title)))
+            if rule.get('enabled', True) and rule.get('channel') in ('', None, channel) and matches:
+                self.series_booked.add(key)
+                return 'SERIES ALREADY SCHEDULED'
+        if event.get('serieslinkUri'):
+            result = self.api.call('dvr/autorec/create_by_series',
+                {'event_id': int(event['eventId']), 'config_uuid': self.config_uuid}, post=True)
+        else:
+            result = self.api.call('dvr/autorec/create', {'conf': json.dumps({
+                'enabled': True, 'title': pattern, 'channel': channel,
+                'config_name': self.config_uuid})}, post=True)
+        if result.get('error') or not (result.get('uuid') or result.get('id')):
+            raise ValueError('Tvheadend rejected series recording')
+        self.series_booked.add(key)
+        return 'SERIES RECORDING SCHEDULED'
 
     def screen(self, revision):
         start = self.selection // 6 * 6

@@ -28,7 +28,7 @@ LIVE = Path('/')
 LOG = Path('/var/log')
 LOCK = Path('/run/phoenix-update.lock')
 MAX_PACKAGE = 512 * 1024 * 1024
-FRONTEND = {'browser.py', 'initial_setup.py', 'frontend.py', 'html_frontend.py', 'epg_settings.py', 'wifi_settings.py', 'network_settings.py', 'xmltv.py', 'version.txt',
+FRONTEND = {'browser.py', 'initial_setup.py', 'frontend.py', 'html_frontend.py', 'epg_settings.py', 'wifi_settings.py', 'network_settings.py', 'update_settings.py', 'xmltv.py', 'version.txt',
             'guide.py', 'guide.js', 'guide.css', 'menu.html', 'control.sh', 'html-control.sh', 'phoenix.png'}
 MANAGER = {'autostart.sh', 'control.sh', 'launch.sh', 'sweep.py', 'capacity.py'}
 

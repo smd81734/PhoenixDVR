@@ -39,6 +39,21 @@ class Base(unittest.TestCase):
 
 
 class ControllerTests(Base):
+    def test_update_progress_and_completion_are_available_without_another_keypress(self):
+        updates = self.c.menu.update_settings
+        self.c.menu.enter('updates')
+        updates.busy, updates.job, updates.started_at = True, 'check', hf.time.monotonic()
+        initial = self.c.view()
+        self.assertTrue(initial['update_busy'])
+        self.assertIn('Checking GitHub', initial['status'])
+        updates.busy = False
+        updates.set('current', 'No newer standalone update package found.')
+        complete = self.c.view()
+        self.assertEqual(complete['revision'], initial['revision'])
+        self.assertFalse(complete['update_busy'])
+        self.assertIn('No newer', complete['status'])
+        self.assertIn('Check again', complete['rows'])
+
     def test_clock_and_startup_failure_are_visible_on_home(self):
         with patch.object(hf.Path, 'read_text', side_effect=OSError), patch.object(hf.time, 'time', return_value=10):
             self.assertIn('Clock not set', self.c.view()['status'])
@@ -121,6 +136,7 @@ class RunnerTests(Base):
     def test_playback_hands_over_and_returns_to_menu(self):
         runner, log, stop, tokens, seen = self.make()
         self.c.menu.enter('recordings')
+        self.c.menu.command('OK')  # open show folder
         self.cmd('OK')
         t = threading.Thread(target=runner.run); t.start()
         for _ in range(100):
@@ -250,6 +266,7 @@ class IndexedPlaybackTests(Base):
         nav = self.idx/hf.nav_name(self.ts); nav.write_bytes(b'x')
         self.api.rows_override = None
         self.c.menu.enter('recordings')
+        self.c.menu.command('OK')  # open show folder
         self.c.menu.items[0][1]['filename'] = str(self.ts)
         self.c.menu.items[0][1]['stop'] = self.c.menu.items[0][1]['start'] + 1800
         self.cmd('OK')
@@ -433,7 +450,7 @@ class GuideTests(Base):
         self.cmd('OK')
         self.assertEqual(self.api.calls[-1][0], 'dvr/entry/create_by_event')
         self.assertEqual(self.api.calls[-1][1]['event_id'], 2)
-        self.cmd('OK')                             # Back
+        self.cmd('BACK')
         self.assertEqual(self.c.menu.page, 'guide')
 
     def test_select_rejects_stale_or_wrong_page(self):
@@ -667,7 +684,8 @@ class TimeshiftTests(Base):
             seen.append((target.startswith('http://127.0.0.1:9992/') or target, active, index,
                          list(hf.PLAYER_AUDIO), dict(hf.PLAYER_EXTRA_ENV)))
             if len(seen) == 1:
-                threading.Timer(0.3, self.c.live_pause).start()   # Pause pressed while live
+                threading.Timer(0.3, self.c.live_pause).start()
+                threading.Timer(1.5, runner.stop.set).start()   # stop after return to menu
                 return FakeProcess([], 'relay')
             return FakeProcess([], 'buffer', 3)
 
@@ -684,7 +702,8 @@ class TimeshiftTests(Base):
         self.assertEqual(seen[1], ('/media/timeshift/live.ts', True, '/media/timeshift/live.nav',
                                    audio,
                                    {'PLAYER_START_MS': '18500', 'PLAYER_START_PAUSED': '1', 'PLAYER_PAUSE_AFTER_START': '1'}))
-        self.assertEqual(seen[2], 'buffer stopped')
+        self.assertTrue(any(isinstance(x, tuple) and x[0] is True for x in seen[2:]))
+        self.assertEqual(seen[-1], 'buffer stopped')
         self.assertIsNone(self.c.live_mode)
         self.assertEqual(hf.PLAYER_AUDIO, [])
 
@@ -755,13 +774,14 @@ class TimeshiftTests(Base):
         runner = hf.Runner(self.c, lambda: None, player, threading.Event(), {}, stop_player=lambda p: None,
                            settle=0, overlay=True, timeshift=Shift())
         threading.Timer(0.3, self.c.live_pause).start()
+        threading.Timer(1.5, runner.stop.set).start()
         with patch('builtins.print'):
             runner.play('/stream/channel/' + CHANNEL + '?profile=pass', False, None)
         self.assertEqual(seen[0], ('begin', 'http://127.0.0.1:9990/live/1/2'))
         self.assertEqual(seen[1], ('play', '/media/timeshift/live.ts', True, '/media/timeshift/live.nav',
                                    ['-audio', str(0x343), '-audio_type', 'ac3'],
                                    {'PLAYER_START_MS': '28500', 'PLAYER_START_PAUSED': '1', 'PLAYER_PAUSE_AFTER_START': '1'}))
-        self.assertEqual(decode, [False])         # decoders released before the player started
+        self.assertEqual(decode, [False, True])         # decoders released before the player started
         self.assertEqual(seen[-1], 'stopped')
         self.assertIsNone(self.c.live_source)
 
@@ -774,6 +794,7 @@ class TimeshiftTests(Base):
         def back():
             self.c.live_exit()
         threading.Timer(0.3, back).start()
+        threading.Timer(0.8, runner.stop.set).start()
         with patch('builtins.print'):
             runner.play('/stream/channel/' + CHANNEL + '?profile=pass', False, None)
         self.assertEqual([x for x in seen if isinstance(x, tuple) and x[0] == 'play'], [])

@@ -4,6 +4,15 @@ The source archive contains the Windows installer, target bootstrap, build tools
 and tests. Runtime images and compiled applications are supplied separately.
 Project paths in this document are relative to the source archive root.
 
+Provisioning imports can generate Python bytecode before copying the boot overlay.
+Exclude `__pycache__`, `*.pyc` and `*.pyo` from that copy. Existing private boot
+archives may already contain caches, so the DVR changed-archive merge must also
+tolerate real cache directories in managed bin/sbin/lib paths, retaining symlink
+rejection. Build39 demonstrated that an unchanged/fresh boot can work while an
+update fails before networking with `BOOT_FAILED: managed-script`. Both fixes
+must be synchronized into the installer runtime and verified in final artifacts;
+see `BUILDING.md` for the required regression and hardware acceptance checks.
+
 SSH host discovery uses Windows ssh.exe with Curve25519 key exchange and an
 Ed25519 host key. Windows ssh-keyscan builds can advertise an unsupported hybrid
 key exchange and fail before authentication. The probe disables credential

@@ -31,8 +31,8 @@ namespace PhoenixSetup {
   void Copy(string value){try{Clipboard.SetText(value);}catch(System.Runtime.InteropServices.ExternalException){MessageBox.Show(this,"The clipboard is busy. Select the text and press Ctrl+C, or try again.",Text);}}
  }
  public static class SetupVersion {
-  public const string App="build37";
-  public const string Phoenix="2026.12.11-build37";
+  public const string App="build42";
+  public const string Phoenix="2026.12.12-build42";
  }
  public static class TimeZones {
   // Windows time zone ids mapped to the IANA names the box uses. Unknown zones fall back to Sydney.

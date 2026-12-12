@@ -150,7 +150,7 @@ class Keys(unittest.TestCase):
         self.assertEqual(len(bookings), 1)
         self.assertEqual(bookings[0][1]['event_id'], 11)
         self.assertEqual(view['playing']['notice'], 'Recording Now on 9')
-        self.assertEqual(self.c.live_key('RECORD')['playing']['notice'], 'Already recording')
+        self.assertEqual(self.c.live_key('RECORD')['playing']['notice'], 'Series recording scheduled')
         self.assertEqual(len([c for c in self.api.calls if c[0] == 'dvr/entry/create_by_event']), 1)
         self.assertFalse(self.c.interrupt.is_set())           # recording never stops live TV
 
@@ -179,7 +179,7 @@ class Keys(unittest.TestCase):
         view = self.c.power()
         self.assertTrue(view['standby'])
         self.assertTrue(self.c.interrupt.is_set())
-        self.assertEqual(self.c.standby_file.read_text(), '1\n')
+        self.assertFalse(self.c.standby_file.exists())
         self.c.finish_playback()
         view = self.c.view()
         self.assertFalse(view['playback']); self.assertEqual(view['status'], '1 of 3')
@@ -196,7 +196,7 @@ class Keys(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(self.leds, [('power', 'standby'), ('power', 'on')])
 
-    def test_standby_cancels_a_pending_channel_change_and_survives_restart(self):
+    def test_standby_cancels_a_pending_channel_change_and_restart_wakes_display(self):
         self.watch()
         self.c.live_key('CH_UP'); self.c._channel_due(force=True)
         self.c.power()
@@ -205,8 +205,34 @@ class Keys(unittest.TestCase):
         again = hf.Controller(hf.native.Menu(self.api, 'c' * 32))
         again.led = lambda name, state: self.leds.append(('restart', name, state))
         again.standby_file = self.c.standby_file
-        again.restore_standby()
-        self.assertTrue(again.view()['standby'])
+        again.wake_on_startup()
+        self.assertNotIn('standby', again.view())
+
+    def test_legacy_standby_marker_never_blanks_a_new_boot(self):
+        self.c.standby_file.write_text('1\n')
+        self.c.standby = True
+        with patch.object(self.c, '_set_led') as led:
+            self.c.wake_on_startup()
+        self.assertNotIn('standby', self.c.view())
+        self.assertFalse(self.c.standby_file.exists())
+        led.assert_called_once_with('power', 'on')
+
+    def test_boot_wakes_even_if_legacy_marker_cannot_be_removed(self):
+        self.c.standby = True
+        with patch.object(hf.Path, 'unlink', side_effect=PermissionError), patch.object(self.c, '_set_led') as led:
+            self.c.wake_on_startup()
+        self.assertNotIn('standby', self.c.view())
+        led.assert_called_once_with('power', 'on')
+
+    def test_restart_clears_standby_before_requesting_reboot(self):
+        self.c.standby = True
+        self.c.standby_file.write_text('1\n')
+        def reboot():
+            self.assertFalse(self.c.standby)
+            self.assertFalse(self.c.standby_file.exists())
+        with patch.object(hf.native, 'system_restart', side_effect=reboot) as restart:
+            self.c._restart()
+        restart.assert_called_once()
 
     def test_settings_power_off_needs_confirmation(self):
         with patch.object(hf.native, 'system_power_off') as off:
@@ -254,7 +280,7 @@ class Keys(unittest.TestCase):
             self.assertEqual(result, {'ok': True, 'scheduled': True, 'message': 'Recording scheduled'})
             self.assertEqual(self.c.guide.windows, {})
             self.assertEqual(self.c.guide_record(self.c.revision, SEVEN, event['eventId'])['message'],
-                             'Already scheduled')
+                             'Series recording scheduled')
             self.assertFalse(self.c.guide_record(self.c.revision - 1, SEVEN, event['eventId'])['ok'])
 
     def test_runner_ends_live_on_interrupt(self):

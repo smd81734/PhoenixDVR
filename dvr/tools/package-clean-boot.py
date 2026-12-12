@@ -12,7 +12,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BINARIES = ('mkindex', 'phoenix-player', 'player-controls.so', 'player-status.so', 'player-livefile.so', 'tuner-manager', 'wifi-dma')
-FRONTEND = ('browser.py', 'initial_setup.py', 'frontend.py', 'html_frontend.py', 'epg_settings.py', 'wifi_settings.py', 'network_settings.py', 'xmltv.py', 'version.txt', 'guide.py', 'guide.js', 'guide.css', 'menu.html', 'control.sh', 'html-control.sh')
+FRONTEND = ('browser.py', 'initial_setup.py', 'frontend.py', 'html_frontend.py', 'epg_settings.py', 'wifi_settings.py', 'network_settings.py', 'update_settings.py', 'xmltv.py', 'version.txt', 'guide.py', 'guide.js', 'guide.css', 'menu.html', 'control.sh', 'html-control.sh')
 NATIVE_DIRS = {'tuner-manager': 'tuner-manager/', 'wifi-dma': 'wifi/'}
 MANAGER = ('autostart.sh', 'control.sh', 'launch.sh', 'sweep.py', 'capacity.py')
 
